@@ -1,0 +1,152 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="الركعات">
+<meta name="theme-color" content="#171a3d">
+<link rel="apple-touch-icon" href="icon.png">
+<link rel="manifest" href="manifest.json">
+<title>عداد الركعات</title>
+<meta name="claude:search" content="عداد ركعات الصلاة. تختار عدد الركعات وتضع الهاتف مكان السجود فيعد السجدات بالكاميرا أو باللمس. خط كبير على خلفية زرقاء. prayer rakaa counter.">
+<meta name="claude:viewport-fit-sides" content="cover">
+<style>
+/* layout: one full screen; big status on top, choices below, footer line */
+:root{--bg:#171a3d;--bg2:#23285a;--c1:#fff;--c2:#ffe033;--c3:#ff5c5c;--c4:#4ee07a;--cs:#4fb8ff;--ink:#fff;--hi:#f1f5b0;--dim:#b9c6ff;color-scheme:dark;
+--f:"Noto Naskh Arabic","Geeza Pro",serif}
+html,body{height:100%}
+body{background:radial-gradient(circle at 50% 62%,var(--bg2),var(--bg));color:var(--ink);font-family:var(--f);direction:rtl;overflow:hidden}
+#app{height:100%;box-sizing:border-box;display:flex;flex-direction:column;padding-block:10px;padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px));text-align:center;user-select:none;-webkit-user-select:none}
+button{font:inherit;color:inherit;background:none;border:0;padding:10px 4px;cursor:pointer;touch-action:manipulation}
+button:focus-visible{outline:2px solid var(--hi);border-radius:6px}
+#stage{flex:1;min-height:0;display:flex;flex-direction:column;justify-content:center;color:var(--hi);line-height:1.5}
+#title{font-size:clamp(40px,15vw,84px);white-space:pre-line}
+#num{font-family:"Times New Roman",serif;font-size:min(58vw,34vh);line-height:1.1}
+#status{font-size:16px;color:var(--dim);min-height:52px}
+#menu{display:grid;grid-template-columns:repeat(3,1fr);font-size:clamp(17px,5vw,24px)}
+[aria-pressed=true]{color:var(--hi)}
+#v{position:fixed;top:0;left:0;width:2px;height:2px;opacity:.01;pointer-events:none}
+footer{border-top:1px solid var(--dim);display:flex;justify-content:space-between;font-size:20px}
+#sheet{position:fixed;inset:0;background:var(--bg);overflow:auto;padding:calc(20px + env(safe-area-inset-top,0px)) 20px calc(20px + env(safe-area-inset-bottom,0px));font-size:21px;line-height:2;white-space:pre-line}
+#sheet button{border:1px solid var(--dim);border-radius:8px;padding:4px 28px}
+</style>
+<style>body{margin:0}[hidden]{display:none!important}#app{padding-top:calc(10px + env(safe-area-inset-top,0px));padding-bottom:calc(10px + env(safe-area-inset-bottom,0px))}</style>
+</head>
+<body>
+<div id="app">
+<div id="stage"><div id="title">اختاري عدد
+الركعات</div><div id="num"></div></div>
+<div id="status" role="status"></div>
+<div id="menu">
+<button data-n="4">أربع ركعات</button><button data-n="3">ثلاث ركعات</button><button data-n="2">ركعتين</button>
+<button data-n="1">ركعة واحدة</button><button id="help">التعليمات</button><button id="log">السجل</button>
+</div>
+<footer><button id="stop">إنهاء</button><button id="sens"></button><button id="azkar">الأذكار</button></footer>
+</div>
+<div id="sheet" hidden><button id="close">رجوع</button><div id="text"></div></div>
+<video id="v" playsinline muted autoplay></video>
+<script>
+// screen after k completed prostrations in an n-rakaa prayer
+function screenFor(n,k){
+  const last=2*n,between="الجلوس\nبين\nالسجدتين";
+  if(k>last){const e=k-last;return e%2?{t:between,menu:1,c:"s"}:{t:"سجود\nسهو",num:2,menu:1,c:"s"};}
+  const c=Math.ceil(k/2);
+  if(k===last)return{t:"التشهد\nالأخير",menu:1,done:1,c};
+  if(k%2)return{t:between,c};
+  if(k===4&&n>2)return{t:"التشهد\nالأول",next:3,c};
+  return{t:"ركعة",num:k/2+1,c:k/2+1};
+}
+const $=id=>document.getElementById(id);
+const LEVELS=[["قليلة",.55],["متوسطة",.68],["عالية",.78]];
+let level=1;
+try{const v=localStorage.getItem("level");if(v!==null&&LEVELS[+v])level=+v;}catch(e){}
+let n=0,k=0,stream=null,timer=0,later=0,lock=null,base=0,covered=false,since=0,ready=0,counted=0,low=0;
+const c=document.createElement("canvas");c.width=c.height=24;
+const x=c.getContext("2d",{willReadFrequently:true});
+function show(s){
+  $("stage").style.color=s.c?"var(--c"+s.c+")":"";
+  $("title").textContent=s.t;$("num").textContent=s.num||"";
+  $("menu").hidden=!(s.menu||!n);
+}
+let pending=null;
+function third(){clearTimeout(later);show(pending);pending=null;}
+function render(){
+  clearTimeout(later);
+  const s=screenFor(n,k);show(s);
+  pending=s.next?{t:"ركعة",num:s.next,c:s.next}:null;
+  if(pending)later=setTimeout(third,5000);
+  if(s.done&&k===2*n)save();
+}
+function save(){
+  try{const l=JSON.parse(localStorage.getItem("log")||"[]");
+  l.unshift(new Date().toLocaleString("ar-EG",{dateStyle:"medium",timeStyle:"short"})+" — "+n+" ركعة");
+  localStorage.setItem("log",JSON.stringify(l.slice(0,50)));}catch(e){}
+}
+function sajda(){if(pending){third();return;}k++;render();}
+function tick(){
+  const v=$("v");if(v.paused&&stream){v.play()?.catch(()=>{});return;}
+  if(!v.videoWidth)return;
+  x.drawImage(v,0,0,24,24);
+  const d=x.getImageData(0,0,24,24).data;let sum=0;
+  for(let i=0;i<d.length;i+=4)sum+=.3*d[i]+.6*d[i+1]+.1*d[i+2];
+  const l=sum/576,now=Date.now();
+  if(now<ready)return;
+  if(!base){base=l;return;}
+  if(covered){
+    low=Math.min(low,l);
+    if(now-counted>90000){covered=false;base=l;since=0;return;}
+  }
+  // re-arm once it is clearly lighter than the darkest frame, even if the room light changed
+  const enter=LEVELS[level][1];
+  const dark=covered?l<base*(enter+.15)&&!(l>low*1.6&&l>low+15):l<base*enter;
+  const light=" — الإضاءة "+Math.min(100,Math.round(l/base*100))+"%";
+  if(!covered){
+    if(dark){since=since||now;if(now-since>=400&&now-counted>2500){covered=true;since=0;counted=now;low=l;sajda();$("status").textContent="سجدة..."+light;}}
+    else{since=0;base=base*.9+l*.1;$("status").textContent=(base<30?"النور ضعيف، نوّري الأوضة":"الكاميرا شغالة ●")+light;}
+  }else{
+    if(!dark){since=since||now;if(now-since>600){covered=false;since=0;$("status").textContent="الكاميرا شغالة ●";}}
+    else since=0;
+    if(covered)$("status").textContent="ابعدي عن الكاميرا"+light;
+  }
+}
+async function camera(){
+  stopCamera();
+  try{
+    stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:"user"}});
+    $("v").srcObject=stream;await $("v").play();
+    base=0;covered=false;since=0;ready=Date.now()+1500;$("v").classList.add("on");timer=setInterval(tick,150);
+    $("status").textContent="الكاميرا شغالة ●";
+  }catch(e){
+    $("status").textContent="الكاميرا مش متاحة هنا. اسمحي بالكاميرا من إعدادات Safari، أو المسي الشاشة بعد كل سجدة.";
+  }
+}
+function stopCamera(){clearInterval(timer);$("v").classList.remove("on");if(stream)stream.getTracks().forEach(t=>t.stop());stream=null;}
+async function start(count){
+  n=count;k=0;render();
+  document.querySelectorAll("[data-n]").forEach(b=>b.setAttribute("aria-pressed",+b.dataset.n===n));
+  try{lock=await navigator.wakeLock.request("screen");}catch(e){}
+  camera();
+}
+function stop(){
+  n=k=0;pending=null;stopCamera();clearTimeout(later);
+  if(lock)lock.release().catch(()=>{});lock=null;
+  show({t:"اختاري عدد\nالركعات"});$("status").textContent="";
+  document.querySelectorAll("[data-n]").forEach(b=>b.removeAttribute("aria-pressed"));
+}
+function sheet(t){$("text").textContent=t;$("sheet").hidden=false;}
+document.querySelectorAll("[data-n]").forEach(b=>b.onclick=()=>start(+b.dataset.n));
+$("stage").onclick=()=>{if(n)sajda();};
+$("stop").onclick=stop;
+const label=()=>$("sens").textContent="الحساسية: "+LEVELS[level][0];
+$("sens").onclick=()=>{level=(level+1)%3;label();try{localStorage.setItem("level",level);}catch(e){}};
+label();
+$("close").onclick=()=>$("sheet").hidden=true;
+$("help").onclick=()=>sheet("١. اختاري عدد الركعات واسمحي بالكاميرا.\n٢. حطي الموبايل على الأرض والشاشة لفوق، بحيث راسك تغطي الكاميرا الأمامية في السجود.\n٣. خلي النور كويس.\n٤. لو ما عدش سجدة، المسي الرقم أو الكلام الكبير مرة.\n٥. بعد التشهد الأول، رقم الركعة الثالثة بيظهر بعد ٥ ثواني، أو لما تقربي من الكاميرا.\n\nجربيه كذا مرة برا الصلاة الأول.");
+$("log").onclick=()=>{let l=[];try{l=JSON.parse(localStorage.getItem("log")||"[]");}catch(e){}sheet(l.length?l.join("\n"):"لسه مفيش صلوات متسجلة.");};
+$("azkar").onclick=()=>sheet("أستغفر الله (٣ مرات)\nاللهم أنت السلام ومنك السلام، تباركت يا ذا الجلال والإكرام\nسبحان الله (٣٣)\nالحمد لله (٣٣)\nالله أكبر (٣٣)\nلا إله إلا الله وحده لا شريك له، له الملك وله الحمد، وهو على كل شيء قدير\nآية الكرسي");
+document.addEventListener("visibilitychange",async()=>{if(!document.hidden&&n){camera();try{lock=await navigator.wakeLock.request("screen");}catch(e){}}});
+if("serviceWorker" in navigator)navigator.serviceWorker.register("sw.js").then(()=>navigator.serviceWorker.ready).then(()=>{if(!n)$("status").textContent="جاهز يشتغل بدون نت ✓";}).catch(()=>{});
+</script>
+</body>
+</html>
